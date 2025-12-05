@@ -1,0 +1,67 @@
+name: Calculator API Pipeline
+
+on:
+  push:
+    branches:
+      - master
+
+jobs:
+  test:
+    runs-on: [docker-build]
+    container:
+      image: custom-node-build:latest
+    steps:
+      - name: Cloning Repository
+        run: |
+          git clone --branch master http://"${{ secrets.ACTION_USERNAME }}":"${{ secrets.ACTION_PASSWORD }}"@"${{ secrets.BASE_PATH_SERVER }}"/"${{ gitea.repository }}".git .
+          echo http://"${{ secrets.ACTION_USERNAME }}":"${{ secrets.ACTION_PASSWORD }}"@"${{ secrets.BASE_PATH_SERVER }}"/"${{ gitea.repository }}".git
+
+      - name: Running Tests
+        run: |
+          npm ci
+          npm run test
+  
+  build:
+    runs-on: [docker-build]
+    needs: test
+    container:
+      image: custom-docker-build:latest
+    steps:
+      - name: Cloning Repository
+        run: |
+          git clone --branch master http://"${{ secrets.ACTION_USERNAME }}":"${{ secrets.ACTION_PASSWORD }}"@"${{ secrets.BASE_PATH_SERVER }}"/"${{ gitea.repository }}".git .
+          echo http://"${{ secrets.ACTION_USERNAME }}":"${{ secrets.ACTION_PASSWORD }}"@"${{ secrets.BASE_PATH_SERVER }}"/"${{ gitea.repository }}".git
+
+      - name: Registry Authentication
+        run: echo "${{ secrets.ACTION_PASSWORD }}" | docker login ${{ secrets.BASE_PATH_REGISTRY }} -u "${{ secrets.ACTION_USERNAME }}" --password-stdin
+
+      - name: Building Docker Image
+        run: |
+          DOCKER_IMAGE="${{ secrets.BASE_PATH_REGISTRY }}/${{ gitea.repository }}:runid${{ gitea.run_id }}"
+          echo $DOCKER_IMAGE
+          docker build -t $DOCKER_IMAGE .
+          docker push $DOCKER_IMAGE
+
+  deploy:
+    runs-on: [docker-deploy]
+    needs: build
+    container:
+      image: docker:25.0.3-dind
+    steps:
+      - name: Registry Authentication
+        run: echo "${{ secrets.ACTION_PASSWORD }}" | docker login ${{ secrets.BASE_PATH_REGISTRY }} -u "${{ secrets.ACTION_USERNAME }}" --password-stdin
+
+      - name: Getting Docker Image
+        run: |
+          export DOCKER_IMAGE="${{ secrets.BASE_PATH_REGISTRY }}/${{ gitea.repository }}:runid${{ gitea.run_id }}"
+          echo "DOCKER_IMAGE=$DOCKER_IMAGE" >> .env
+          docker pull "$DOCKER_IMAGE"
+
+      - name: Stopping Old Container
+        run: |
+          docker ps -aq --filter "name=calculator-api" | xargs -r docker rm -f
+
+      - name: Running Docker Container
+        run: |
+          source .env
+          docker run -d -p 3001:3001 --name=calculator-api --restart=always $DOCKER_IMAGE
